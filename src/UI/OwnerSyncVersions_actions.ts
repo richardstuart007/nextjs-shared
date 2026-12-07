@@ -2,12 +2,28 @@
 
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'fs'
 import { resolve, join } from 'path'
-import { execFileSync } from 'child_process'
-import { OwnerSyncVersions_npmRegistryFetchTimeoutMs } from '../constants'
+import { execFileSync, spawn } from 'child_process'
+import {
+  OwnerSyncVersions_npmRegistryFetchTimeoutMs,
+  OwnerSyncVersions_projects,
+  OwnerSyncVersions_vsCodeLinkDelayMs,
+  OwnerSyncVersions_vsCodeClaudePrompt,
+} from '../constants'
 import { isAheadOfLatest } from './OwnerSyncVersions_semver'
+import { write_logging } from '../tables/tableGeneric/write_logging'
 
 const GITHUB_DIR = resolve(process.cwd(), '..')
 const TARGETS_FILE = resolve(process.cwd(), 'src', 'UI', 'sync-targets.json')
+
+export type ProjectListWarnings = {
+  unlisted: string[]
+  missing: string[]
+}
+
+export type ReinstallLaunchResult = {
+  ok: boolean
+  message: string
+}
 
 export type SyncResult = {
   project: string
@@ -30,16 +46,122 @@ export type SyncTargets = {
 export type SectionMatrix = Record<string, Record<string, string | null>>
 
 //----------------------------------------------------------------------------------
-//  discoverProjects — scan GITHUB_DIR for subdirs that have a package.json
+//  discoverProjects — the projects in OwnerSyncVersions_projects (constants.ts) whose
+//  folder under GITHUB_DIR has a package.json, in the constant's order (= column order)
 //
 //  Returns:
-//    each project's directory name and absolute path
+//    each project's directory name, absolute path, and its reinstall/sync flags
 //----------------------------------------------------------------------------------
-function discoverProjects(): { name: string; absPath: string }[] {
-  const result = readdirSync(GITHUB_DIR, { withFileTypes: true })
-    .filter(e => e.isDirectory() && existsSync(join(GITHUB_DIR, e.name, 'package.json')))
-    .map(e => ({ name: e.name, absPath: join(GITHUB_DIR, e.name) }))
+function discoverProjects(): { name: string; absPath: string; reinstall: boolean; sync: boolean }[] {
+  const result = OwnerSyncVersions_projects
+    .filter(p => existsSync(join(GITHUB_DIR, p.name, 'package.json')))
+    .map(p => ({ name: p.name, absPath: join(GITHUB_DIR, p.name), reinstall: p.reinstall, sync: p.sync }))
   return result
+}
+
+//----------------------------------------------------------------------------------
+//  action_readProjectListWarnings — compares OwnerSyncVersions_projects with what is
+//  actually on disk, so a new or removed project is never silently ignored
+//
+//  Returns:
+//    unlisted — folders under GITHUB_DIR with a package.json that are not in the list
+//    missing  — listed names with no package.json folder under GITHUB_DIR
+//----------------------------------------------------------------------------------
+export async function action_readProjectListWarnings(): Promise<ProjectListWarnings> {
+  const listed = new Set(OwnerSyncVersions_projects.map(p => p.name))
+  const onDisk = readdirSync(GITHUB_DIR, { withFileTypes: true })
+    .filter(e => e.isDirectory() && existsSync(join(GITHUB_DIR, e.name, 'package.json')))
+    .map(e => e.name)
+  const onDiskSet = new Set(onDisk)
+  const unlisted = onDisk.filter(name => !listed.has(name)).sort()
+  const missing = OwnerSyncVersions_projects.map(p => p.name).filter(name => !onDiskSet.has(name))
+  const result: ProjectListWarnings = { unlisted, missing }
+  return result
+}
+
+//----------------------------------------------------------------------------------
+//  action_openProjectInVsCode — opens one project in VS Code (switching to its window if
+//  it is already open), waits OwnerSyncVersions_vsCodeLinkDelayMs, then sends the Claude
+//  Code extension's link so a new Claude panel opens there with
+//  OwnerSyncVersions_vsCodeClaudePrompt (#reinstall) pre-filled — not sent; the user
+//  reviews/commits any outstanding work first, then presses Enter
+//
+//  Params:
+//    name — project folder name; must be in OwnerSyncVersions_projects with
+//           reinstall: true and have a package.json folder under GITHUB_DIR
+//
+//  Returns:
+//    ok      — whether both VS Code commands ran
+//    message — what happened, for display in the tab
+//----------------------------------------------------------------------------------
+export async function action_openProjectInVsCode(name: string): Promise<ReinstallLaunchResult> {
+  const functionName = 'action_openProjectInVsCode'
+  //
+  //  Only a listed, reinstall-enabled project that exists on disk — its path goes onto a
+  //  command line, so it must never be anything other than one of these known folders
+  //
+  const project = discoverProjects().find(p => p.name === name && p.reinstall)
+  if (!project) {
+    const refused: ReinstallLaunchResult = { ok: false, message: `${name} is not a project with Reinstall enabled` }
+    return refused
+  }
+  try {
+    //
+    //  No -n: VS Code switches to the project's window if it's already open, else opens one
+    //
+    await runVsCodeCli(`"${project.absPath}"`)
+    //
+    //  A vscode:// link goes to the most recently focused VS Code window, so wait for the
+    //  project's window to be up before sending it
+    //
+    await waitMs(OwnerSyncVersions_vsCodeLinkDelayMs)
+    const claudeLink = `vscode://anthropic.claude-code/open?prompt=${encodeURIComponent(OwnerSyncVersions_vsCodeClaudePrompt)}`
+    await runVsCodeCli(`--open-url "${claudeLink}"`)
+    const opened: ReinstallLaunchResult = {
+      ok: true,
+      message: `Opened ${project.name} in VS Code — ${OwnerSyncVersions_vsCodeClaudePrompt} is ready in its Claude panel`,
+    }
+    return opened
+  } catch (error) {
+    const message = 'Could not open the project in VS Code: ' + (error as Error).message
+    await write_logging({ lg_functionname: functionName, lg_caller: functionName, lg_msg: message, lg_severity: 'E' })
+    const failed: ReinstallLaunchResult = { ok: false, message }
+    return failed
+  }
+}
+
+//----------------------------------------------------------------------------------
+//  runVsCodeCli — runs the VS Code command-line tool (code.cmd, so via cmd.exe) and
+//  waits for it to finish
+//
+//  Params:
+//    args — the argument string, already quoted (passed verbatim so Node doesn't
+//           re-quote it)
+//
+//  Returns:
+//    resolves when `code` exits 0; rejects on a launch error or a non-zero exit
+//----------------------------------------------------------------------------------
+function runVsCodeCli(args: string): Promise<void> {
+  const finished = new Promise<void>((resolveRun, rejectRun) => {
+    const child = spawn('cmd.exe', ['/c', `code ${args}`], { stdio: 'ignore', windowsVerbatimArguments: true })
+    child.on('error', rejectRun)
+    child.on('exit', exitCode => {
+      if (exitCode === 0) resolveRun()
+      else rejectRun(new Error(`code ${args} exited with code ${exitCode}`))
+    })
+  })
+  return finished
+}
+
+//----------------------------------------------------------------------------------
+//  waitMs — resolves after the given number of milliseconds
+//
+//  Params:
+//    ms — how long to wait
+//----------------------------------------------------------------------------------
+function waitMs(ms: number): Promise<void> {
+  const waited = new Promise<void>(resolveWait => setTimeout(resolveWait, ms))
+  return waited
 }
 
 //----------------------------------------------------------------------------------
@@ -344,7 +466,8 @@ export async function action_deleteTarget(pkg: string, kind: 'deps' | 'overrides
 //----------------------------------------------------------------------------------
 //  action_syncVersions — update each project's packages to target or npm latest
 //  (never downgrading to npm latest: a project already ahead of it is skipped in Phase 1;
-//  only an explicit Dep/Override target can move a version backwards)
+//  only an explicit Dep/Override target can move a version backwards). Projects with
+//  sync: false in OwnerSyncVersions_projects are skipped entirely.
 //
 //  Params:
 //    packageName — optional; when set, only this one package is synced across all
@@ -363,7 +486,12 @@ export async function action_syncVersions(packageName?: string): Promise<SyncRes
   const targets: SyncTargets = await action_readTargets()
   const results: SyncResult[] = []
 
-  for (const { name, absPath } of projects) {
+  for (const { name, absPath, sync } of projects) {
+    //
+    //  sync: false in OwnerSyncVersions_projects (the Expo native apps) — never rewrite
+    //  that project's package.json or .npmrc
+    //
+    if (!sync) continue
     const pkgPath = join(absPath, 'package.json')
     let pkg: Record<string, Record<string, string> | undefined> & { overrides?: Record<string, string> }
     try {

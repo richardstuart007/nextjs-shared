@@ -1,6 +1,6 @@
 {
   "name": "nextjs-shared",
-  "version": "2.1.97",
+  "version": "2.1.98",
   "description": "Shared Next.js package — DB access, UI components, caching, admin panels, and schema tools",
   "private": true,
   "scripts": {
@@ -10,31 +10,31 @@
   },
   "dependencies": {
     "@heroicons/react": "2.2.0",
-    "@neondatabase/serverless": "1.1.0",
+    "@neondatabase/serverless": "1.2.2",
     "clsx": "2.1.1",
     "csv-parser": "3.2.1",
     "nuqs": "2.10.1",
-    "pg": "8.23.0",
-    "postcss": "8.5.28"
+    "pg": "8.23.1",
+    "postcss": "8.5.34"
   },
   "devDependencies": {
     "@tailwindcss/forms": "0.5.11",
-    "@tailwindcss/postcss": "4.3.3",
+    "@tailwindcss/postcss": "4.3.5",
     "@types/node": "26.6.3",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "@types/semver": "7.8.0",
-    "next": "16.3.6",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "semver": "7.8.5",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "tsx": "4.23.15",
     "typescript": "6.0.3"
   },
   "peerDependencies": {
-    "next": "16.3.6",
-    "react": "19.3.0"
+    "next": "16.5.0",
+    "react": "19.3.1"
   },
   "exports": {
     "./constants": "./src/constants.ts",

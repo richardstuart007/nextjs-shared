@@ -9,13 +9,22 @@
 //  3) CHANGE HISTORY
 //    2026-09-28 — with no Dep/Override target, a project ahead of npm latest (semver-compared,
 //                 prerelease-aware) no longer shows a Sync button and is shown in teal
+//    2026-12-07 — projects (columns, order, Sync scope) now come from the explicit
+//                 OwnerSyncVersions_projects constant instead of a folder scan, with warnings
+//                 for folders missing from it; nextjs-shared is the first column; Sync skips
+//                 sync: false projects; the #version-bump row is replaced by a Reinstall row
+//                 (a button per reinstall: true project that opens the project in VS Code with
+//                 a Claude panel pre-filled with #reinstall)
 //==============================================================================================
 
 import { useState, useEffect, useMemo } from 'react'
 import { MyButton } from '../components/MyButton'
 import { MyInput } from '../components/MyInput'
 import { MyHelp } from '../components/MyHelp'
+import { OwnerSyncVersions_projects } from '../constants'
 import {
+  action_readProjectListWarnings,
+  action_openProjectInVsCode,
   action_syncVersions,
   action_readVersions,
   action_readInstalledVersions,
@@ -26,6 +35,7 @@ import {
   action_readTargets,
   action_saveTarget,
   action_deleteTarget,
+  type ProjectListWarnings,
   type SyncResult,
   type SyncTargets,
   type VersionMatrix,
@@ -64,8 +74,20 @@ const HELP_SYNC_ROW =
   "Runs Sync for just this one package across every project: writes its Dep target (or Override target, or npm latest if neither is set — skipping projects already ahead of npm latest) into each project's package.json, then reinstall the changed projects. The button colour is that row's biggest version gap — red = a major behind, orange = minor, amber = patch, blue = already aligned. It turns blue after a successful Sync."
 const HELP_SYNC_ALL =
   "Same as a per-row Sync but for every package at once — brings all projects' package.json up to each package's Dep/Override target or npm latest (never downgrading a project already ahead of npm latest) in one pass, then reinstall each changed project."
-const HELP_VERSION_BUMP =
-  'Does a #plan, #reinstall and #commit to implement the latest nextjs-shared code.'
+const HELP_REINSTALL =
+  "Opens that project in VS Code (or switches to its window if it's already open) with a new Claude panel and #reinstall typed in, not sent. Review or commit any outstanding work there first, stop that project's dev server, then press Enter. Claude in that project's own session then reinstalls, type-checks and builds, and you can commit the regenerated package-lock.json there. Which projects get a button is set in OwnerSyncVersions_projects (constants.ts); nextjs-shared has none — it's this window."
+
+//
+//  Same compact size as the per-row Sync button (md: variants repeated — MyButton's default
+//  is 'h-6 md:h-8' / 'px-1 md:px-2', so a bare h-6/px-1.5 only replaces the non-variant half)
+//
+const REINSTALL_BTN_CLASS = 'h-6 md:h-6 px-1.5 md:px-1.5 text-xxs'
+
+//
+//  Column-order-independent lookups of the per-project flags in OwnerSyncVersions_projects
+//
+const REINSTALL_PROJECTS = new Set(OwnerSyncVersions_projects.filter(p => p.reinstall).map(p => p.name))
+const SYNC_PROJECTS = new Set(OwnerSyncVersions_projects.filter(p => p.sync).map(p => p.name))
 
 //
 //  Severity ranking so a row's worst version gap can be picked out (major beats minor beats patch)
@@ -95,6 +117,9 @@ export default function OwnerSyncVersions() {
   const [filterMajor, setFilterMajor] = useState(true)
   const [filterMinor, setFilterMinor] = useState(true)
   const [filterPatch, setFilterPatch] = useState(true)
+  const [projectListWarnings, setProjectListWarnings] = useState<ProjectListWarnings>({ unlisted: [], missing: [] })
+  const [reinstallMessage, setReinstallMessage] = useState<{ ok: boolean; message: string } | null>(null)
+  const [openingProject, setOpeningProject] = useState<string | null>(null)
 
   useEffect(() => {
     handleRefresh()
@@ -143,30 +168,6 @@ export default function OwnerSyncVersions() {
     }
   }
 
-  //
-  //  Per-project count of packages whose declared version matches the reference but whose
-  //  node_modules is still behind — i.e. the purple "needs npm install" cells. Drives the
-  //  #reinstall header row. URL-referenced packages (nextjs-shared) never count.
-  //
-  const reinstallCounts = useMemo(() => {
-    const counts: Record<string, number> = {}
-    for (const proj of projects) counts[proj] = 0
-    for (const pkg of packages) {
-      const reference = targets.deps[pkg] ?? targets.overrides[pkg] ?? latest?.[pkg]
-      if (reference == null) continue
-      const refBase = extractBaseVersion(reference)
-      for (const proj of projects) {
-        const ver = matrix?.[proj]?.[pkg] ?? null
-        if (ver === null || ver.includes(':')) continue
-        if (ver !== reference) continue
-        const instVer = installed?.[proj]?.[pkg] ?? null
-        const isInstalled = instVer != null && semverCompare(instVer, refBase) >= 0
-        if (!isInstalled) counts[proj] += 1
-      }
-    }
-    return counts
-  }, [projects, packages, matrix, installed, latest, targets])
-
   const refreshLabel = refreshing ? 'Refreshing...' : 'Refresh'
   const syncSummary = syncResults
     ? (syncResults.every(r => r.changes.length === 0)
@@ -180,6 +181,11 @@ export default function OwnerSyncVersions() {
   const patchChipClass = `px-1.5 py-0.5 rounded border cursor-pointer ${filterPatch ? 'bg-yellow-100 text-yellow-800 border-yellow-300' : 'text-gray-400 border-gray-300'}`
   const matrixLoading = !matrix
   const anySyncChanges = syncResults?.some(r => r.changes.length > 0) ?? false
+  const showUnlistedWarning = projectListWarnings.unlisted.length > 0
+  const unlistedWarningText = `Unlisted project(s): ${projectListWarnings.unlisted.join(', ')} — add to OwnerSyncVersions_projects (constants.ts) to show them`
+  const showMissingWarning = projectListWarnings.missing.length > 0
+  const missingWarningText = `Listed project(s) not found: ${projectListWarnings.missing.join(', ')} — no package.json folder under C:\\claude\\github`
+  const reinstallMessageClass = `text-xxs ${reinstallMessage?.ok ? 'text-gray-500' : 'text-red-600'}`
 
   return (
     <div className='p-4'>
@@ -195,6 +201,9 @@ export default function OwnerSyncVersions() {
           <span className='text-xxs text-gray-500'>
             {syncSummary}
           </span>
+        )}
+        {reinstallMessage && (
+          <span className={reinstallMessageClass}>{reinstallMessage.message}</span>
         )}
         <div className='ml-auto flex items-center gap-1'>
           <MyButton onClick={handleSync} disabled={syncDisabled} overrideClass='bg-red-600 hover:bg-red-700'>
@@ -230,6 +239,8 @@ export default function OwnerSyncVersions() {
         </span>
       </div>
 
+      {showUnlistedWarning && <p className='mb-1 text-xxs text-amber-700'>{unlistedWarningText}</p>}
+      {showMissingWarning && <p className='mb-1 text-xxs text-amber-700'>{missingWarningText}</p>}
       {matrixLoading && <p className='text-xxs text-gray-400'>Loading...</p>}
       {matrix && (
         <div className='overflow-x-auto'>
@@ -294,8 +305,8 @@ export default function OwnerSyncVersions() {
               <tr className='bg-yellow-100 text-left'>
                 <th className='px-2 py-1 font-bold text-gray-600 border border-gray-200'>
                   <span className='inline-flex items-center gap-1'>
-                    #version-bump
-                    <MyHelp text={HELP_VERSION_BUMP} buttonClass={HELP_BUTTON_CLASS} />
+                    Reinstall
+                    <MyHelp text={HELP_REINSTALL} buttonClass={HELP_BUTTON_CLASS} />
                   </span>
                 </th>
                 <th className='px-2 py-1 border border-gray-200'></th>
@@ -303,10 +314,16 @@ export default function OwnerSyncVersions() {
                 <th className='px-2 py-1 border border-gray-200'></th>
                 <th className='px-2 py-1 border border-gray-200'></th>
                 {projects.map(proj => {
-                  const reinstallText = reinstallCounts[proj] > 0 ? `⟳ ${reinstallCounts[proj]}` : ''
+                  const showReinstall = REINSTALL_PROJECTS.has(proj)
+                  const reinstallLabel = openingProject === proj ? 'Opening...' : 'Reinstall'
+                  const reinstallDisabled = openingProject !== null
                   return (
-                    <th key={proj} className='px-2 py-1 font-semibold text-purple-600 border border-gray-200'>
-                      {reinstallText}
+                    <th key={proj} className='px-1 py-0.5 border border-gray-200'>
+                      {showReinstall && (
+                        <MyButton onClick={() => handleReinstall(proj)} disabled={reinstallDisabled} overrideClass={REINSTALL_BTN_CLASS}>
+                          {reinstallLabel}
+                        </MyButton>
+                      )}
                     </th>
                   )
                 })}
@@ -344,6 +361,11 @@ export default function OwnerSyncVersions() {
                 let worstDiff: 'major' | 'minor' | 'patch' | null = null
                 let syncWouldChange = false
                 for (const proj of projects) {
+                  //
+                  //  sync: false projects (Expo native apps) are never written by Sync, so they
+                  //  must not make a row's Sync button appear or set its colour
+                  //
+                  if (!SYNC_PROJECTS.has(proj)) continue
                   const projVer = matrix[proj]?.[pkg] ?? null
                   if (projVer === null) continue
                   const projInst = installed?.[proj]?.[pkg] ?? null
@@ -528,7 +550,8 @@ export default function OwnerSyncVersions() {
 
       {anySyncChanges && (
         <div className='mt-3 text-xxs text-gray-500'>
-          In each updated project run: <span className='font-mono'>Remove-Item -Recurse -Force node_modules; Remove-Item -Force package-lock.json; npm install</span>
+          Reinstall each updated project with its Reinstall button (opens it in VS Code with #reinstall
+          ready in Claude). nextjs-shared: run #reinstall in this window&apos;s Claude with its dev server stopped.
         </div>
       )}
       </div>
@@ -543,7 +566,8 @@ export default function OwnerSyncVersions() {
     setRefreshing(true)
     setRefreshError(null)
     try {
-      const [vr, t, ins, pv, sec] = await Promise.all([action_readVersions(), action_readTargets(), action_readInstalledVersions(), action_readProjectVersions(), action_readSections()])
+      const [vr, t, ins, pv, sec, plw] = await Promise.all([action_readVersions(), action_readTargets(), action_readInstalledVersions(), action_readProjectVersions(), action_readSections(), action_readProjectListWarnings()])
+      setProjectListWarnings(plw)
       const { matrix: m, parseErrors: pe } = vr
       setMatrix(m)
       setParseErrors(pe)
@@ -598,6 +622,26 @@ export default function OwnerSyncVersions() {
     setLatest(l)
     setLocalVersions(lv)
     setSyncing(false)
+  }
+
+  //----------------------------------------------------------------------------------------------
+  //  handleReinstall — opens one project in VS Code with #reinstall pre-filled in a Claude
+  //  panel, and shows whether that worked; the reinstall itself happens in that window when
+  //  the user sends it (click Refresh here afterwards). All Reinstall buttons are disabled
+  //  during the few-second wait so a second click can't send its link to the wrong window.
+  //
+  //  Params:
+  //    proj — the project's folder name (a reinstall: true entry in OwnerSyncVersions_projects)
+  //----------------------------------------------------------------------------------------------
+  async function handleReinstall(proj: string) {
+    setReinstallMessage(null)
+    setOpeningProject(proj)
+    try {
+      const result = await action_openProjectInVsCode(proj)
+      setReinstallMessage(result)
+    } finally {
+      setOpeningProject(null)
+    }
   }
 
   //----------------------------------------------------------------------------------------------

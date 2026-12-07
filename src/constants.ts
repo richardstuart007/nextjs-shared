@@ -294,6 +294,46 @@ export const MyToggle_labelDftClass = 'inline-flex items-center cursor-pointer'
 export const OwnerSyncVersions_npmRegistryFetchTimeoutMs = 5000
 
 //
+//  OwnerSyncVersions_projects — the projects the Versions tab works on, in column order.
+//  A deliberate, user-maintained list (user decision 2026-12-07: an explicit list is easier
+//  to follow than rules that inspect each project) — not a violation of "never hardcode a
+//  list of project names", which still applies everywhere else. The tab still scans
+//  C:\claude\github, but only to warn about folders missing from this list (and listed
+//  names with no folder). A new project appears in the tab only once it is added here.
+//    name      — the project's folder name under C:\claude\github
+//    reinstall — shows a Reinstall button for it: opens the project in VS Code with a Claude
+//                panel pre-filled with #reinstall. nextjs-shared is false (it's this window).
+//    sync      — Sync / Sync All may rewrite its package.json. The Expo native apps are
+//                false, so their ~ version ranges are never replaced by npm latest.
+//
+export type OwnerSyncVersions_project = { name: string; reinstall: boolean; sync: boolean }
+export const OwnerSyncVersions_projects: OwnerSyncVersions_project[] = [
+  { name: 'nextjs-shared', reinstall: false, sync: true },
+  { name: 'bristol-house', reinstall: true, sync: true },
+  { name: 'chess', reinstall: true, sync: true },
+  { name: 'claude_setup', reinstall: true, sync: true },
+  { name: 'infostore', reinstall: true, sync: true },
+  { name: 'next-bridge', reinstall: true, sync: true },
+  { name: 'next-bridgeschool', reinstall: true, sync: true },
+  { name: 'next-dbadmin', reinstall: true, sync: true },
+  { name: 'richard-dashboard', reinstall: true, sync: true },
+  { name: 'bridgequiz-native', reinstall: false, sync: false },
+  { name: 'bridgeschool-native', reinstall: false, sync: false },
+]
+
+//
+//  Reinstall button: wait after opening the project's VS Code window before sending the Claude
+//  link — a link goes to the most recently focused VS Code window, so the project's window must
+//  be up first (agreed 2026-12-07; 6 s tested OK, 4 s chosen)
+//
+export const OwnerSyncVersions_vsCodeLinkDelayMs = 4000
+
+//
+//  Reinstall button: the prompt pre-filled (not sent) in the Claude panel it opens
+//
+export const OwnerSyncVersions_vsCodeClaudePrompt = '#reinstall'
+
+//
 //  OwnerTableCache
 //
 export const OwnerTableCache_tablesBadgeVisibleCount = 3
